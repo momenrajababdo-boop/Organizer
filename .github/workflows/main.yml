@@ -2,108 +2,75 @@ name: Build Organizer APK
 
 on:
   push:
-    branches: [main]
+    branches:
+      - main
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   build:
     runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
 
-      - name: Prepare Organizer Android project
+    steps:
+      - name: Download repository
+        uses: actions/checkout@v4
+
+      - name: Check and extract Organizer project
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p app/src/main/assets app/src/main/java/com/momen/organizer
-          HTML=$(find . -maxdepth 4 -type f -iname '*.html' ! -path './app/*' ! -path './extracted/*' | head -n 1 || true)
-          if [ -z "$HTML" ]; then
-            ZIP=$(find . -maxdepth 3 -type f -iname '*.zip' | head -n 1 || true)
-            if [ -n "$ZIP" ]; then
-              mkdir -p extracted
-              unzip -o "$ZIP" -d extracted
-              HTML=$(find extracted -type f -iname '*.html' | head -n 1 || true)
-            fi
-          fi
-          if [ -z "$HTML" ]; then echo 'No Organizer HTML file found in repository.'; exit 1; fi
-          cp "$HTML" app/src/main/assets/index.html
-          cat > settings.gradle <<'GRADLE'
-          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
-          dependencyResolutionManagement { repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS); repositories { google(); mavenCentral() } }
-          rootProject.name = 'Organizer'
-          include ':app'
-          GRADLE
-          cat > build.gradle <<'GRADLE'
-          plugins { id 'com.android.application' version '8.7.3' apply false }
-          GRADLE
-          cat > app/build.gradle <<'GRADLE'
-          plugins { id 'com.android.application' }
-          android {
-              namespace 'com.momen.organizer'
-              compileSdk 35
-              defaultConfig { applicationId 'com.momen.organizer'; minSdk 23; targetSdk 35; versionCode 1; versionName '1.0' }
-          }
-          GRADLE
-          cat > app/src/main/AndroidManifest.xml <<'XML'
-          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-              <uses-permission android:name="android.permission.INTERNET" />
-              <application android:theme="@android:style/Theme.Material.Light.NoActionBar" android:label="Organizer" android:usesCleartextTraffic="true">
-                  <activity android:name=".MainActivity" android:exported="true">
-                      <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
-                  </activity>
-              </application>
-          </manifest>
-          XML
-          cat > app/src/main/java/com/momen/organizer/MainActivity.java <<'JAVA'
-          package com.momen.organizer;
-          import android.app.Activity;
-          import android.os.Bundle;
-          import android.webkit.WebView;
-          import android.webkit.WebSettings;
-          import android.webkit.WebChromeClient;
-          public class MainActivity extends Activity {
-              @Override public void onCreate(Bundle b) {
-                  super.onCreate(b);
-                  WebView w = new WebView(this);
-                  WebSettings s = w.getSettings();
-                  s.setJavaScriptEnabled(true);
-                  s.setDomStorageEnabled(true);
-                  w.setWebChromeClient(new WebChromeClient());
-                  w.loadUrl("file:///android_asset/index.html");
-                  setContentView(w);
-              }
-          }
-          JAVA
 
-      - name: Setup Java
+          ZIP_FILE="Organizer_Android_1.0.0.zip"
+
+          if [ ! -f "$ZIP_FILE" ]; then
+            echo "ERROR: $ZIP_FILE was not found in repository root."
+            exit 1
+          fi
+
+          mkdir -p /tmp/organizer-project
+          unzip -q "$ZIP_FILE" -d /tmp/organizer-project
+
+          PROJECT="/tmp/organizer-project"
+
+          test -f "$PROJECT/settings.gradle"
+          test -f "$PROJECT/build.gradle"
+          test -f "$PROJECT/app/build.gradle"
+          test -f "$PROJECT/app/src/main/AndroidManifest.xml"
+
+          cp "$PROJECT/settings.gradle" .
+          cp "$PROJECT/build.gradle" .
+          cp "$PROJECT/gradle.properties" .
+          cp -a "$PROJECT/app" .
+          cp -a "$PROJECT/backend" .
+
+          echo "Organizer Android project extracted successfully."
+
+      - name: Set up Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      - name: Use preinstalled Android SDK
-        shell: bash
-        run: |
-          set -euo pipefail
-          echo "ANDROID_HOME=/usr/local/lib/android/sdk" >> "$GITHUB_ENV"
-          echo "ANDROID_SDK_ROOT=/usr/local/lib/android/sdk" >> "$GITHUB_ENV"
-          echo "/usr/local/lib/android/sdk/platform-tools" >> "$GITHUB_PATH"
-          echo "/usr/local/lib/android/sdk/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
-          SDKMANAGER=/usr/local/lib/android/sdk/cmdline-tools/latest/bin/sdkmanager
-          if [ ! -x "$SDKMANAGER" ]; then echo "sdkmanager not found at $SDKMANAGER"; exit 1; fi
-          yes | "$SDKMANAGER" --sdk_root=/usr/local/lib/android/sdk --licenses >/dev/null || true
-          "$SDKMANAGER" --sdk_root=/usr/local/lib/android/sdk 'platforms;android-35' 'build-tools;35.0.0' 'platform-tools'
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
 
-      - name: Install Gradle
+      - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
 
-      - name: Build APK
-        run: gradle assembleDebug
+      - name: Install Android SDK packages
+        run: |
+          sdkmanager "platforms;android-35" "build-tools;35.0.0" "platform-tools"
 
-      - name: Upload APK
+      - name: Build Organizer APK
+        run: gradle --no-daemon assembleDebug
+
+      - name: Upload Organizer APK
         uses: actions/upload-artifact@v4
         with:
-          name: Organizer-debug-apk
+          name: Organizer-1.0-debug-apk
           path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
